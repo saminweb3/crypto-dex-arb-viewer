@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>DEX Arb Viewer - EVM Chains</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacOSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f0f1a;
+      color: #e0e0ff;
+      margin: 0;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    h1 { text-align: center; color: #a78bfa; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      justify-content: center;
+      margin: 20px 0;
+    }
+    select, input, button {
+      padding: 10px 14px;
+      font-size: 16px;
+      border-radius: 8px;
+      border: 1px solid #444;
+      background: #1a1a2e;
+      color: white;
+    }
+    button {
+      background: #7c3aed;
+      border: none;
+      cursor: pointer;
+    }
+    button:hover { background: #9f7aea; }
+    .options { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; justify-content: center; }
+    #status { text-align: center; color: #fbbf24; min-height: 24px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 20px;
+      background: #111827;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 12px;
+      text-align: left;
+      border-bottom: 1px solid #333;
+    }
+    th { background: #1e293b; }
+    .positive { color: #34d399; font-weight: bold; }
+    .negative { color: #f87171; }
+    .warning { background: rgba(245, 158, 11, 0.15); }
+    @media (max-width: 700px) {
+      .controls { flex-direction: column; }
+      table { font-size: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>DEX Arbitrage Viewer (EVM Only)</h1>
+
+    <div class="controls">
+      <select id="chain">
+        <option value="">Select Chain</option>
+        <option value="ethereum">Ethereum</option>
+        <option value="arbitrum">Arbitrum</option>
+        <option value="base">Base</option>
+        <option value="polygon">Polygon</option>
+        <option value="bsc">BSC</option>
+        <option value="avalanche">Avalanche</option>
+        <option value="optimism">Optimism</option>
+        <option value="linea">Linea</option>
+        <option value="scroll">Scroll</option>
+      </select>
+
+      <input id="token" type="text" placeholder="Token address (0x...)" style="width:280px;" />
+
+      <div class="options">
+        <button onclick="fetchPrices()">Refresh</button>
+        <button onclick="clearAll()">Clear</button>
+        <label><input type="checkbox" id="auto" /> Auto-refresh (15s)</label>
+      </div>
+    </div>
+
+    <div id="status"></div>
+
+    <table id="results">
+      <thead>
+        <tr>
+          <th>DEX</th>
+          <th>Pair</th>
+          <th>Price (USD)</th>
+          <th>Liquidity (USD)</th>
+          <th>5m Change</th>
+          <th>Diff vs Lowest</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const status = document.getElementById('status');
+    const tbody = document.getElementById('tbody');
+    const chainSelect = document.getElementById('chain');
+    const tokenInput = document.getElementById('token');
+    const autoChk = document.getElementById('auto');
+
+    let intervalId = null;
+
+    function setStatus(msg, isError = false) {
+      status.textContent = msg;
+      status.style.color = isError ? '#f87171' : '#fbbf24';
+    }
+
+    function clearAll() {
+      tokenInput.value = '';
+      tbody.innerHTML = '';
+      setStatus('');
+      if (intervalId) clearInterval(intervalId);
+      autoChk.checked = false;
+    }
+
+    async function fetchPrices() {
+      const chain = chainSelect.value.trim();
+      const token = tokenInput.value.trim();
+
+      if (!chain || !token) {
+        setStatus('Select chain & enter token address', true);
+        return;
+      }
+
+      if (!token.startsWith('0x') || token.length !== 42) {
+        setStatus('Invalid Ethereum address format', true);
+        return;
+      }
+
+      setStatus('Loading prices...');
+      tbody.innerHTML = '';
+
+      try {
+        // Search pairs for this token on the selected chain
+        const searchRes = await fetch(`https://api.dexscreener.com/latest/dex/search?q=${token}&chainId=${chain}`);
+        if (!searchRes.ok) throw new Error('API error');
+
+        const data = await searchRes.json();
+        if (!data.pairs || data.pairs.length === 0) {
+          setStatus('No DEX pools found for this token on ' + chain, true);
+          return;
+        }
+
+        // Sort by liquidity descending
+        const pairs = data.pairs
+          .filter(p => p.dexId && p.baseToken && p.quoteToken && p.priceUsd)
+          .sort((a,b) => (b.liquidity?.usd || 0) - (a.liquidity?.usd || 0));
+
+        if (pairs.length === 0) {
+          setStatus('No valid priced pools found', true);
+          return;
+        }
+
+        const prices = pairs.map(p => Number(p.priceUsd));
+        const minPrice = Math.min(...prices);
+        const maxPrice = Math.max(...prices);
+
+        tbody.innerHTML = pairs.map(p => {
+          const price = Number(p.priceUsd);
+          const diff = ((price - minPrice) / minPrice * 100).toFixed(2);
+          const diffClass = diff > 0.5 ? 'positive' : (diff < -0.5 ? 'negative' : '');
+          const rowClass = Math.abs(diff) > 1.5 ? 'warning' : '';
+
+          return `
+            <tr class="${rowClass}">
+              <td>${p.dexId}</td>
+              <td>${p.baseToken.symbol}/${p.quoteToken.symbol}</td>
+              <td>$${price.toFixed(6)}</td>
+              <td>$${p.liquidity?.usd?.toLocaleString() || '—'}</td>
+              <td>${p.priceChange?.m5?.toFixed(2) || '—'}%</td>
+              <td class="${diffClass}">${diff}%</td>
+            </tr>
+          `;
+        }).join('');
+
+        const range = ((maxPrice - minPrice) / minPrice * 100).toFixed(2);
+        setStatus(`Found ${pairs.length} pools • Max price diff: ${range}%`);
+      } catch (err) {
+        setStatus('Error: ' + err.message, true);
+        console.error(err);
+      }
+    }
+
+    // Auto refresh
+    autoChk.addEventListener('change', () => {
+      if (autoChk.checked) {
+        fetchPrices();
+        intervalId = setInterval(fetchPrices, 15000);
+      } else {
+        clearInterval(intervalId);
+      }
+    });
+
+    // Enter key support
+    tokenInput.addEventListener('keypress', e => {
+      if (e.key === 'Enter') fetchPrices();
+    });
+  </script>
+</body>
+</html>
